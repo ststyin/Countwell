@@ -148,11 +148,30 @@ function isCreditCard(ledger: Ledger, account: string): boolean {
 type AccountContribution = { account: string; currency: string; amount: Decimal | null };
 type PaymentContribution = AccountContribution & { direction: 'expense' | 'refund'; settlement?: Activity['investmentSettlement'] };
 
+/** Recognize refunds and income deposited together into one cash account. */
+function combinedCashReceipt(ledger: Ledger, transaction: LedgerTransaction, D: typeof Decimal) {
+  const deposits = transaction.postings.filter(posting => new D(posting.amount).gt(0));
+  const [deposit] = deposits;
+  if (deposits.length !== 1 || !ledger.accounts.some(account => account.name === deposit.account && account.kind === 'asset' && account.role === 'cash')) return;
+  if (transaction.postings.some(posting => posting.currency !== deposit.currency || posting.cost || posting.price)) return;
+
+  const income = transaction.postings.filter(posting => reportingKind(ledger, posting.account) === 'income')
+    .reduce((sum, posting) => sum.minus(posting.amount), new D(0));
+  const refund = transaction.postings.filter(posting => accountKind(ledger, posting.account) === 'expense')
+    .reduce((sum, posting) => sum.minus(posting.amount), new D(0));
+  if (!income.gt(0) || !refund.gt(0) || !income.plus(refund).eq(deposit.amount)) return;
+  return { account: deposit.account, currency: deposit.currency, income, refund };
+}
+
 /** Attribute charges and refunds to their payment accounts, excluding transfers. */
 function paymentContributions(ledger: Ledger, transaction: LedgerTransaction, D: typeof Decimal): PaymentContribution[] {
   const expenses = transaction.postings.filter(posting => accountKind(ledger, posting.account) === 'expense');
   const incomes = transaction.postings.filter(posting => reportingKind(ledger, posting.account) === 'income');
   if (!expenses.length && !incomes.length) return [];
+  if (expenses.length && incomes.length) {
+    const receipt = combinedCashReceipt(ledger, transaction, D);
+    if (receipt) return [{ account: receipt.account, currency: receipt.currency, amount: receipt.refund.negated(), direction: 'refund' }];
+  }
   if (expenses.length) {
     const sale = singleAccountSale(ledger, transaction, D);
     if (sale) {
@@ -243,6 +262,11 @@ type IncomeContribution = AccountContribution & { direction: 'in' | 'out' };
 function receivingContributions(ledger: Ledger, transaction: LedgerTransaction, D: typeof Decimal): IncomeContribution[] {
   const incomes = transaction.postings.filter(posting => reportingKind(ledger, posting.account) === 'income');
   if (!incomes.length) return [];
+  const hasExpenses = transaction.postings.some(posting => accountKind(ledger, posting.account) === 'expense');
+  if (hasExpenses) {
+    const receipt = combinedCashReceipt(ledger, transaction, D);
+    if (receipt) return [{ account: receipt.account, currency: receipt.currency, amount: receipt.income, direction: 'in' }];
+  }
   const financial = transaction.postings.filter(posting => ['asset', 'liability'].includes(accountKind(ledger, posting.account) ?? ''));
   const groups = new Map<string, typeof financial>();
   for (const posting of financial) {
@@ -263,7 +287,6 @@ function receivingContributions(ledger: Ledger, transaction: LedgerTransaction, 
     if (sameCurrency.length && !income.isZero() && income.isPositive() !== entry.change.isPositive() && !annotated && !mixedSigns) continue;
     const relatedTotal = entries.filter(other => other.currency === entry.currency && other.change.isPositive() === entry.change.isPositive())
       .reduce((sum, other) => sum.plus(other.change.abs()), new D(0));
-    const hasExpenses = transaction.postings.some(posting => accountKind(ledger, posting.account) === 'expense');
     const ambiguous = annotated || mixedSigns || !sameCurrency.length || income.isZero() || relatedTotal.gt(income.abs()) || hasExpenses;
     result.push({ account: entry.account, currency: entry.currency, amount: ambiguous ? null : entry.change, direction: entry.change.isNegative() ? 'out' : 'in' });
   }

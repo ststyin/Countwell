@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { getPaymentAccountSpending, getPaymentAccountSpendingTransactions, parseDemoLedger } from '../src/domain'
+import { getPaymentAccountSpending, getPaymentAccountSpendingTransactions, getReceivingAccountIncome, getReceivingAccountIncomeTransactions, parseDemoLedger } from '../src/domain'
 import { parseRoute } from '../src/lib/route'
 import { AccountFlowPanel } from '../src/pages/OverviewPage'
 import TransactionsPage from '../src/pages/TransactionsPage'
@@ -75,6 +75,27 @@ describe('payment account spending', () => {
     expect(details).toContain('Split purchase')
     expect(details).not.toContain('Card repayment')
     expect(details).not.toContain('Next period')
+  })
+
+  it('attributes a reimbursement and income deposited together to their respective reports', () => {
+    const receipt = parseDemoLedger(`
+2026-01-01 open Assets:Bank:Debit
+2026-01-01 open Expenses:Travel
+2026-01-01 open Income:Allowance
+2026-11-05 * "Travel reimbursement and allowance"
+  Assets:Bank:Debit 375 CNY
+  Expenses:Travel -250 CNY
+  Income:Allowance -125 CNY
+`)
+    const query = { month: '2026-11', account: 'Assets:Bank:Debit', currency: 'CNY' }
+    expect(getPaymentAccountSpending(receipt, query.month)).toMatchObject([{ amount: '-250', transactionCount: 1 }])
+    expect(getReceivingAccountIncome(receipt, query.month)).toMatchObject([{ amount: '125', transactionCount: 1 }])
+    expect(getPaymentAccountSpendingTransactions(receipt, query)).toMatchObject([
+      { flag: '*', kind: 'refund', amount: '250', amountUnavailable: false },
+    ])
+    expect(getReceivingAccountIncomeTransactions(receipt, query)).toMatchObject([
+      { flag: '*', kind: 'income', amount: '125', amountUnavailable: false },
+    ])
   })
 
   it('does not invent shares if multiple payment legs also fund an unrelated transfer', () => {
